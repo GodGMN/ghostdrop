@@ -354,6 +354,18 @@ Ghostdrop is free software under the [GNU Affero General Public License v3.0 or 
 
 Made by [gimeno.dev](https://gimeno.dev).
 
+### Error reporting
+
+Ghostdrop sends no telemetry by default. Set `SENTRY_DSN` on the backend to send unexpected errors to Sentry or GlitchTip:
+5xx responses, failed uploads and cleanups, configuration errors at startup, and
+the first failure of each storage outage. Reports carry no cookies, auth or upload
+headers, request bodies or query strings, and file and upload ids in URLs are
+replaced with `:id`. Leave it empty to send nothing; the SDK is then never loaded. `SENTRY_ENVIRONMENT` defaults
+to `NODE_ENV`.
+
+`GET /api/health` returns 503 while file storage is unreachable, so an uptime
+monitor on it catches outages that never raise an error.
+
 ### Usage metrics
 
 Set `METRICS_TOKEN` on the backend to a long random secret to enable the read-only
