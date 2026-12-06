@@ -10,6 +10,7 @@ import {
   cookies,
   httpError,
 } from './security.js';
+import { reportError } from './monitoring.js';
 
 export const canPreview = (record) =>
   !record.one_time &&
@@ -135,6 +136,7 @@ export async function serveFile(req, res, file, store, type = 'download', trackU
           recordUsage(store, 'download', file.size);
         } catch (err) {
           console.error('Download metrics failed:', err.message);
+          reportError(err, 'download_metrics');
         }
       });
     try {

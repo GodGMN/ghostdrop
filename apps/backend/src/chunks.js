@@ -21,6 +21,7 @@ import {
   recoverSession,
   SESSION_IDLE_MS,
 } from './upload-sessions.js';
+import { reportError } from './monitoring.js';
 
 export const CHUNK_BYTES = 512 * 1024;
 const validToken = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{32}$/.test(value);
@@ -245,7 +246,10 @@ async function finalize(store, id, secret, signal) {
       store.db.prepare('UPDATE upload_sessions SET error = ? WHERE id = ?').run('save_failed', id);
       await recoverSession(store, current);
     }
-    if (!signal.aborted) console.error('Upload finalization failed:', err.message);
+    if (!signal.aborted) {
+      console.error('Upload finalization failed:', err.message);
+      reportError(err, 'upload_finalization');
+    }
   }
 }
 // Stored files plus the declared size of every unfinished upload, so concurrent
@@ -390,7 +394,10 @@ export function registerChunkRoutes(app, store, config) {
       throw httpError(409, 'The upload is not complete yet.', 'upload_incomplete');
     if (!store.uploadOperations.has(session.id))
       operation(store, session.id, (signal) => finalize(store, session.id, secret, signal)).catch(
-        (err) => console.error('Upload operation failed:', err.message),
+        (err) => {
+          console.error('Upload operation failed:', err.message);
+          reportError(err, 'upload_operation');
+        },
       );
     res
       .status(202)

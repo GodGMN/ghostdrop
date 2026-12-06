@@ -10,6 +10,7 @@ import { registerChunkRoutes, CHUNK_BYTES } from './chunks.js';
 import { recoverSessions } from './upload-sessions.js';
 import { createStorage } from './storage.js';
 import { createUploadAccess } from './upload-access.js';
+import { reportError } from './monitoring.js';
 
 export function createApp(config) {
   const store = openStore(config.dataDir);
@@ -79,23 +80,37 @@ export function createApp(config) {
           cleaning = undefined;
         }));
   const cleanupTimer = setInterval(
-    () => runCleanup().catch((err) => console.error('Cleanup failed:', err.message)),
+    () =>
+      runCleanup().catch((err) => {
+        console.error('Cleanup failed:', err.message);
+        reportError(err, 'cleanup');
+      }),
     config.cleanupIntervalMs,
   );
   cleanupTimer.unref();
   // A storage outage at startup must not kill the process: keep serving
   // /api/health (503) and retry until storage comes back.
   let retryTimer;
+  let storageFailing = false;
   const initStorage = () =>
     store.storage
       .init()
       .then(() => recoverSessions(store))
       .then(() => {
         storageReady = true;
+        if (storageFailing) console.log('Storage is available again');
+        storageFailing = false;
         return runCleanup();
       });
   const retryStorage = (err) => {
     console.error('Storage startup failed, retrying in 30s:', err.message);
+    // One event per outage, not one every 30s; the uptime monitor tracks how long it lasts.
+    if (!storageReady && !storageFailing) {
+      const status = err.$metadata?.httpStatusCode;
+      const summary = `Storage unavailable at startup: ${err.name}${status ? ` (HTTP ${status})` : ''}`;
+      reportError(new Error(summary, { cause: err }), 'storage_startup');
+    }
+    storageFailing = !storageReady;
     retryTimer = setTimeout(() => {
       if (!closed) initStorage().catch(retryStorage);
     }, 30_000);
@@ -110,6 +125,8 @@ export function createApp(config) {
   app.use((err, req, res, next) => {
     req.resume();
     if (res.destroyed) return;
+    if (!err.status || (err.status >= 500 && err.code !== 'storage_unavailable'))
+      reportError(err, 'request');
     if (res.headersSent) return next(err);
     res
       .status(err.status || 500)

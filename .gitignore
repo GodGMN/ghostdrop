@@ -10,3 +10,6 @@ node_modules/
 # Personal agent instructions stay local.
 /AGENTS.md
 /CLAUDE.md
+
+# Production env for coolify-deploy (holds the GlitchTip DSN).
+apps/backend/.env.production
