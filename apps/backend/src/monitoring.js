@@ -1,15 +1,15 @@
-import * as Sentry from '@sentry/node';
 import { readFileSync } from 'node:fs';
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-let enabled = false;
+let Sentry;
 
 export const redactIds = (url) => url.replace(/\/(files|sessions|f|delete)\/[^/?#]+/g, '/$1/:id');
 
-// Without SENTRY_DSN (local runs, tests) nothing is sent.
-export function initMonitoring(env = process.env) {
+// Without SENTRY_DSN nothing is sent and the SDK is never loaded.
+export async function initMonitoring(env = process.env) {
   if (!env.SENTRY_DSN) return;
-  Sentry.init({
+  const sdk = await import('@sentry/node');
+  sdk.init({
     dsn: env.SENTRY_DSN,
     release: `ghostdrop@${version}`,
     environment: env.SENTRY_ENVIRONMENT || env.NODE_ENV || 'local',
@@ -34,13 +34,13 @@ export function initMonitoring(env = process.env) {
       return event;
     },
   });
-  enabled = true;
+  Sentry = sdk;
 }
 
 export function reportError(err, context) {
-  if (enabled) Sentry.captureException(err, context && { tags: { context } });
+  Sentry?.captureException(err, context && { tags: { context } });
 }
 
 export function flushMonitoring(timeout = 2000) {
-  return enabled ? Sentry.close(timeout) : Promise.resolve();
+  return Sentry ? Sentry.close(timeout) : Promise.resolve();
 }

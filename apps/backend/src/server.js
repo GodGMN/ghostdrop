@@ -2,7 +2,7 @@ import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 import { flushMonitoring, initMonitoring, reportError } from './monitoring.js';
 
-initMonitoring();
+await initMonitoring();
 
 async function fail(message, err) {
   console.error(`${message}: ${err.message}`);
