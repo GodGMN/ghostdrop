@@ -38,7 +38,12 @@ export function createApp(config) {
     res.set('Cache-Control', 'no-store');
     next();
   });
-  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+  let storageReady = false;
+  app.get('/api/health', (req, res) =>
+    storageReady
+      ? res.json({ status: 'ok' })
+      : res.status(503).json({ status: 'storage_unavailable' }),
+  );
   app.get('/api/config', (req, res) =>
     res.json({ maxFileBytes: config.maxFileBytes, chunkSize: CHUNK_BYTES }),
   );
@@ -52,6 +57,13 @@ export function createApp(config) {
     }
     next();
   });
+  app.use('/api', (req, res, next) =>
+    next(
+      storageReady
+        ? undefined
+        : httpError(503, 'File storage is unavailable. Please try again.', 'storage_unavailable'),
+    ),
+  );
   app.use('/api/uploads', uploadAccess.guard);
   app.use(express.json({ limit: '8kb' }));
   uploadAccess.register(app);
@@ -60,7 +72,6 @@ export function createApp(config) {
   registerMetricsRoutes(app, store, config);
   const requireAdmin = registerAdminAuth(app, config);
   let cleaning;
-  let storageReady = false;
   const runCleanup = () =>
     !storageReady
       ? Promise.resolve({ files: 0, partials: 0 })
@@ -72,14 +83,26 @@ export function createApp(config) {
     config.cleanupIntervalMs,
   );
   cleanupTimer.unref();
-  const ready = store.storage
-    .init()
-    .then(() => recoverSessions(store))
-    .then(() => {
-      storageReady = true;
-      return runCleanup();
-    });
-  ready.catch((err) => console.error('Startup cleanup failed:', err.message));
+  // A storage outage at startup must not kill the process: keep serving
+  // /api/health (503) and retry until storage comes back.
+  let retryTimer;
+  const initStorage = () =>
+    store.storage
+      .init()
+      .then(() => recoverSessions(store))
+      .then(() => {
+        storageReady = true;
+        return runCleanup();
+      });
+  const retryStorage = (err) => {
+    console.error('Storage startup failed, retrying in 30s:', err.message);
+    retryTimer = setTimeout(() => {
+      if (!closed) initStorage().catch(retryStorage);
+    }, 30_000);
+    retryTimer.unref();
+  };
+  const ready = initStorage();
+  ready.catch(retryStorage);
   registerAdminRoutes(app, store, requireAdmin, runCleanup);
   app.use('/api', (req, res) =>
     res.status(404).json({ error: 'API route not found.', code: 'route_not_found' }),
@@ -107,6 +130,7 @@ export function createApp(config) {
       if (closed) return;
       closed = true;
       clearInterval(cleanupTimer);
+      clearTimeout(retryTimer);
       for (const operation of store.uploadOperations.values()) operation.controller.abort();
       await Promise.allSettled(
         [...store.uploadOperations.values()].map((operation) => operation.promise),

@@ -2,8 +2,7 @@ import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 
 const config = loadConfig();
-const { app, close, ready } = createApp(config);
-await ready;
+const { app, close } = createApp(config);
 const server = app.listen(config.port, config.host);
 server.once('listening', () => {
   console.log(`Ghostdrop is listening on http://${config.host}:${server.address().port}`);
