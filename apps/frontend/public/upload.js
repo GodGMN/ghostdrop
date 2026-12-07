@@ -111,18 +111,6 @@ export async function upload(file, form, disposeThumbnail = () => {}) {
   const fingerprint = JSON.stringify(settings);
   const controls = [...form.querySelectorAll('input,select,button')];
   controls.forEach((element) => (element.disabled = true));
-  const label = (selector) => form.querySelector(selector);
-  const setUploadingLabels = () => {
-    label('#upload-eyebrow').textContent = t('upload.eyebrowUploading');
-    label('#upload-state').textContent = t('upload.stateUploading', { size: bytes(file.size) });
-    label('#upload-note').textContent = t('upload.noteInProgress');
-  };
-  const restoreLabels = () => {
-    label('#upload-eyebrow').textContent = t('upload.ready');
-    label('#upload-state').textContent = t('upload.stateReady', { size: bytes(file.size) });
-    label('#upload-note').textContent = t('upload.notUploaded');
-  };
-  setUploadingLabels();
   const progress = document.querySelector('#upload-progress');
   progress.innerHTML = `<progress max="100" value="0" aria-label="${t('upload.progressLabel')}"></progress><p class="small-note" id="progress-label"></p><button type="button" id="cancel-upload" class="button secondary full">${t('upload.cancel')}</button>`;
   let progressMessage = () => t('upload.starting');
@@ -134,7 +122,6 @@ export async function upload(file, form, disposeThumbnail = () => {}) {
   // Keep the live labels of an in-flight upload in the selected language.
   const stopListening = onLanguageChange(() => {
     if (!main.contains(form)) return;
-    setUploadingLabels();
     const progressBar = progress.querySelector('progress');
     if (progressBar) progressBar.setAttribute('aria-label', t('upload.progressLabel'));
     renderProgressMessage();
@@ -238,7 +225,6 @@ export async function upload(file, form, disposeThumbnail = () => {}) {
     if (main.contains(form)) {
       delete form.dataset.uploading;
       controls.forEach((element) => (element.disabled = false));
-      restoreLabels();
       progress.innerHTML = '';
     }
   }
@@ -256,7 +242,7 @@ function receipt(file) {
   const expires = file.oneTime
     ? t('receipt.oneTimeExpires', { date: date(file.expiresAt) })
     : t('receipt.expires', { date: date(file.expiresAt) });
-  main.innerHTML = `<section class="card"><div class="receipt-head"><p class="eyebrow">${t('receipt.eyebrow')}</p><h1>${t('receipt.title')}</h1><div class="receipt-file"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><p class="muted">${escapeHtml(file.name)} · ${bytes(file.size)}</p></div>${file.passwordProtected ? `<span class="badge">${t('receipt.passwordBadge')}</span>` : ''}${file.oneTime ? `<span class="badge">${t('receipt.oneTimeBadge')}</span>` : ''}</div>
+  main.innerHTML = `<section class="card"><div class="receipt-head"><h1>${t('receipt.title')}</h1><div class="receipt-file"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><p class="muted">${escapeHtml(file.name)} · ${bytes(file.size)}</p></div>${file.passwordProtected ? `<span class="badge">${t('receipt.passwordBadge')}</span>` : ''}${file.oneTime ? `<span class="badge">${t('receipt.oneTimeBadge')}</span>` : ''}</div>
     ${links.map((link) => linkRow(link)).join('')}
     ${linkRow(
       {

@@ -34,7 +34,7 @@ function dashboard() {
 }
 
 function renderLogin() {
-  main.innerHTML = `<section class="card login-card"><p class="eyebrow">${t('admin.eyebrow')}</p><h1>${t('admin.welcome')}</h1><form id="admin-login" class="form-grid"><label class="field">${t('admin.password')}<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label><button class="button" type="submit">${t('admin.signIn')}</button></form></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
+  main.innerHTML = `<section class="card login-card"><h1>${t('admin.welcome')}</h1><form id="admin-login" class="form-grid"><label class="field">${t('admin.password')}<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label><button class="button" type="submit">${t('admin.signIn')}</button></form></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
   status(state.message, !!state.message);
   document.querySelector('#admin-login').onsubmit = async (event) => {
     event.preventDefault();

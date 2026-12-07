@@ -20,7 +20,7 @@ export async function initFile() {
       return;
     }
     if (state.kind === 'unavailable') {
-      main.innerHTML = `<section class="card"><p class="eyebrow">${t('file.goneEyebrow')}</p><h1>${t('file.unavailableTitle')}</h1><p class="muted">${escapeHtml(state.message)}</p><a class="button full" href="/">${t('file.shareNew')}</a></section>`;
+      main.innerHTML = `<section class="card"><h1>${t('file.unavailableTitle')}</h1><p class="muted">${escapeHtml(state.message)}</p><a class="button full" href="/">${t('file.shareNew')}</a></section>`;
       return;
     }
     renderFile(state.file);
@@ -32,7 +32,7 @@ export async function initFile() {
   }
 
   function renderFile(file) {
-    main.innerHTML = `<section class="card share-card"><p class="eyebrow">${deleting ? t('file.privateEyebrow') : t('file.sharedEyebrow')}</p><div id="file-preview"></div><div class="shared-file"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><h1>${escapeHtml(file.name)}</h1></div><p class="file-size">${t('file.sizeExpires', { size: bytes(file.size), date: date(file.expiresAt) })}</p>${file.oneTime ? `<p class="small-note">${t('file.oneTimeNote')}</p>` : ''}<div id="file-action"></div></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
+    main.innerHTML = `<section class="card share-card">${deleting ? `<p class="eyebrow">${t('file.privateEyebrow')}</p>` : ''}<div id="file-preview"></div><div class="shared-file"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><h1>${escapeHtml(file.name)}</h1></div><p class="file-size">${t('file.sizeExpires', { size: bytes(file.size), date: date(file.expiresAt) })}</p>${file.oneTime ? `<p class="small-note">${t('file.oneTimeNote')}</p>` : ''}<div id="file-action"></div></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
     const action = document.querySelector('#file-action');
     if (deleting) {
       action.innerHTML = `<p>${t('file.deleteWarning')}</p><button class="button danger full" id="delete">${t('file.deleteButton')}</button>`;

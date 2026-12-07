@@ -29,8 +29,6 @@ const en = {
   'landing.limit': 'Up to {size} per file.',
   'landing.limitUnavailable': 'Upload limit unavailable. Please refresh.',
 
-  'upload.ready': 'Ready when you are',
-  'upload.stateReady': '{size} · ready to upload',
   'upload.changeFile': 'Choose another file',
   'upload.replaceFile': 'Replace selected file',
   'upload.removeFile': 'Remove selected file',
@@ -44,12 +42,8 @@ const en = {
   'upload.passwordNote': 'Access protection, without encryption.',
   'upload.oneTime': 'One-time download',
   'upload.oneTimeNote': 'Deleted after the first download starts, even if interrupted.',
-  'upload.notUploaded': 'Not uploaded yet',
   'upload.submit': 'Upload file',
   'upload.oneFileAtATime': 'Choose one file at a time.',
-  'upload.eyebrowUploading': 'Uploading',
-  'upload.stateUploading': '{size} · uploading',
-  'upload.noteInProgress': 'Upload in progress',
   'upload.progressLabel': 'Upload progress',
   'upload.starting': 'Starting upload…',
   'upload.cancel': 'Cancel upload',
@@ -67,7 +61,6 @@ const en = {
   'upload.cancelledExpire': 'Upload cancelled. Unfinished uploads expire automatically.',
   'upload.retryHint': '{message} Your file is still selected; click Upload to retry.',
 
-  'receipt.eyebrow': 'Ready to share',
   'receipt.title': 'Your file is up.',
   'receipt.shareLink': 'Share file',
   'receipt.copyShare': 'Copy share link',
@@ -91,12 +84,10 @@ const en = {
   'receipt.saveDeletion': 'Save the private deletion link if you want to remove the file early.',
 
   'file.finding': 'Finding your file…',
-  'file.goneEyebrow': 'Gone for good',
   'file.unavailableTitle': 'File unavailable.',
   'file.shareNew': 'Share a new file',
   'file.deleted': 'The file has been deleted.',
   'file.privateEyebrow': 'Private deletion link',
-  'file.sharedEyebrow': 'Shared file',
   'file.sizeExpires': '{size} · Expires {date}',
   'file.oneTimeNote':
     'One-time file. Starting the download deletes the stored file, even if the transfer is interrupted.',
@@ -109,18 +100,15 @@ const en = {
   'file.oneTimeStarted': 'The one-time download has started. This link has been consumed.',
   'file.previewFailed': 'The image preview could not be loaded. You can still download the file.',
 
-  'restricted.eyebrow': 'Uploads restricted',
   'restricted.title': 'Uploads are private here.',
   'restricted.body':
     'This Ghostdrop server only accepts uploads from approved networks. Shared links still work.',
 
-  'unlock.eyebrow': 'Private uploads',
   'unlock.title': 'Enter the upload password.',
   'unlock.password': 'Upload password',
   'unlock.submit': 'Unlock uploads',
 
-  'admin.eyebrow': 'Ghostdrop admin',
-  'admin.welcome': 'Welcome back.',
+  'admin.welcome': 'Sign in',
   'admin.password': 'Admin password',
   'admin.signIn': 'Sign in',
   'admin.yourFiles': 'Your files.',
@@ -233,8 +221,6 @@ const es = {
   'landing.limit': 'Hasta {size} por archivo.',
   'landing.limitUnavailable': 'El límite de subida no está disponible. Recarga la página.',
 
-  'upload.ready': 'Listo cuando quieras',
-  'upload.stateReady': '{size} · listo para subir',
   'upload.changeFile': 'Elige otro archivo',
   'upload.replaceFile': 'Sustituir el archivo seleccionado',
   'upload.removeFile': 'Quitar el archivo seleccionado',
@@ -248,12 +234,8 @@ const es = {
   'upload.passwordNote': 'Protege el acceso, sin cifrado.',
   'upload.oneTime': 'Descarga única',
   'upload.oneTimeNote': 'Se elimina al empezar la primera descarga, aunque se interrumpa.',
-  'upload.notUploaded': 'Aún no se ha subido',
   'upload.submit': 'Subir archivo',
   'upload.oneFileAtATime': 'Elige un archivo cada vez.',
-  'upload.eyebrowUploading': 'Subiendo',
-  'upload.stateUploading': '{size} · subiendo',
-  'upload.noteInProgress': 'Subida en curso',
   'upload.progressLabel': 'Progreso de la subida',
   'upload.starting': 'Iniciando la subida…',
   'upload.cancel': 'Cancelar subida',
@@ -272,7 +254,6 @@ const es = {
   'upload.cancelledExpire': 'Subida cancelada. Las subidas sin terminar caducan solas.',
   'upload.retryHint': '{message} Tu archivo sigue seleccionado; pulsa Subir para reintentarlo.',
 
-  'receipt.eyebrow': 'Listo para compartir',
   'receipt.title': 'Tu archivo ya está disponible.',
   'receipt.shareLink': 'Enlace para compartir',
   'receipt.copyShare': 'Copiar enlace para compartir',
@@ -297,12 +278,10 @@ const es = {
     'Guarda el enlace privado de borrado si quieres eliminar el archivo antes de tiempo.',
 
   'file.finding': 'Buscando tu archivo…',
-  'file.goneEyebrow': 'Ya no está',
   'file.unavailableTitle': 'Archivo no disponible.',
   'file.shareNew': 'Compartir otro archivo',
   'file.deleted': 'El archivo se ha eliminado.',
   'file.privateEyebrow': 'Enlace privado de borrado',
-  'file.sharedEyebrow': 'Archivo compartido',
   'file.sizeExpires': '{size} · Caduca el {date}',
   'file.oneTimeNote':
     'Archivo de descarga única. Al empezar la descarga se borra el archivo guardado, aunque la transferencia se interrumpa.',
@@ -316,18 +295,15 @@ const es = {
   'file.previewFailed':
     'No se ha podido cargar la vista previa de la imagen. Puedes descargar el archivo igualmente.',
 
-  'restricted.eyebrow': 'Subidas restringidas',
   'restricted.title': 'Aquí las subidas son privadas.',
   'restricted.body':
     'Este servidor de Ghostdrop solo acepta subidas desde redes autorizadas. Los enlaces compartidos siguen funcionando.',
 
-  'unlock.eyebrow': 'Subidas privadas',
   'unlock.title': 'Introduce la contraseña de subida.',
   'unlock.password': 'Contraseña de subida',
   'unlock.submit': 'Desbloquear subidas',
 
-  'admin.eyebrow': 'Administración de Ghostdrop',
-  'admin.welcome': 'Bienvenido de nuevo.',
+  'admin.welcome': 'Iniciar sesión',
   'admin.password': 'Contraseña de administración',
   'admin.signIn': 'Iniciar sesión',
   'admin.yourFiles': 'Tus archivos.',

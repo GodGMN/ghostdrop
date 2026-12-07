@@ -97,9 +97,9 @@ main {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 13px;
+  gap: 12px;
   cursor: pointer;
-  padding: 35px 20px;
+  padding: 32px 20px;
   text-align: center;
 }
 .drop-icon {
@@ -226,7 +226,7 @@ footer a {
 .file-row {
   display: flex;
   align-items: center;
-  gap: 15px;
+  gap: 16px;
   padding-bottom: 24px;
   border-bottom: 1px solid var(--line);
 }
@@ -300,12 +300,12 @@ footer a {
 }
 .form-grid {
   display: grid;
-  gap: 22px;
+  gap: 24px;
   padding: 24px 0;
 }
 .field {
   display: grid;
-  gap: 9px;
+  gap: 8px;
   font-size: 12px;
 }
 .field input,
@@ -418,7 +418,7 @@ p {
   margin: 0 0 12px;
 }
 .receipt-head {
-  margin-bottom: 25px;
+  margin-bottom: 24px;
 }
 .link-row {
   margin: 20px 0;
@@ -439,7 +439,7 @@ p {
   flex: 1;
   width: 0;
   border: 0;
-  padding: 13px;
+  padding: 12px;
   background: var(--bg);
   font-size: 12px;
   color: var(--muted);
@@ -457,12 +457,12 @@ p {
 }
 .private-link {
   border-top: 1px solid var(--line);
-  padding-top: 22px;
+  padding-top: 24px;
 }
 .badge {
   display: inline-block;
   border: 1px solid var(--line);
-  padding: 5px 9px;
+  padding: 4px 8px;
   border-radius: 6px;
   font-size: 11px;
   margin: 0 5px 8px 0;
@@ -559,14 +559,14 @@ th {
 }
 th,
 td {
-  padding: 17px 12px;
+  padding: 16px 12px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
 td .button {
   min-height: 34px;
   font-size: 12px;
-  padding: 7px 12px;
+  padding: 8px 12px;
 }
 .table-name {
   display: block;
@@ -578,7 +578,7 @@ td .button {
   display: block;
   color: var(--muted);
   font-size: 11px;
-  margin-top: 7px;
+  margin-top: 8px;
   max-width: 280px;
   overflow-wrap: anywhere;
 }
@@ -592,7 +592,7 @@ td .button {
     padding: 48px 0 36px;
   }
   .card {
-    padding: 22px;
+    padding: 24px;
   }
   .drop-target {
     min-height: 240px;
@@ -601,7 +601,7 @@ td .button {
     font-size: 30px;
   }
   footer {
-    padding: 35px 0 26px;
+    padding: 32px 0 24px;
   }
   .admin-shell {
     width: calc(100% - 24px);
@@ -632,7 +632,7 @@ td .button {
 }
 .upload-settings {
   grid-template-columns: 1fr 1fr;
-  gap: 22px 16px;
+  gap: 24px 16px;
 }
 .upload-settings .toggle-row {
   grid-column: 1 / -1;
@@ -647,14 +647,9 @@ td .button {
 }
 .upload-submit {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
+  justify-content: flex-end;
   border-top: 1px solid var(--line);
-  padding-top: 22px;
-}
-.upload-submit > span {
-  font-size: 10px;
+  padding-top: 24px;
 }
 .button {
   font-size: 13px;
@@ -663,8 +658,12 @@ td .button {
   font-size: 20px;
   letter-spacing: -0.4px;
 }
+.share-card > #file-preview:first-child .preview-image,
+.share-card > #file-preview:first-child:empty + .shared-file {
+  margin-top: 0;
+}
 .share-card .actions {
-  margin-top: 22px;
+  margin-top: 24px;
 }
 .share-card .preview-text {
   border-radius: 8px;
@@ -727,9 +726,6 @@ td .button {
   }
   .share-card .shared-file h1 {
     font-size: 18px;
-  }
-  .upload-submit > span {
-    font-size: 9px;
   }
   .admin-shell header .brand {
     font-size: 28px;

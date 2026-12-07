@@ -120,13 +120,12 @@ function renderChoose() {
   if (!file) return renderLanding();
   disposeThumbnail();
   main.innerHTML = `<form id="upload-form" class="card">
-    <p class="eyebrow" id="upload-eyebrow">${t('upload.ready')}</p>
-    <div class="file-row"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><div class="file-info"><p class="file-name">${escapeHtml(file.name)}</p><span class="file-size" id="upload-state">${t('upload.stateReady', { size: bytes(file.size) })}</span><button class="change-file" type="button" id="replace">${t('upload.changeFile')}</button><input id="replace-picker" type="file" class="visually-hidden" aria-label="${t('upload.replaceFile')}"></div><button class="icon-button" type="button" id="remove" aria-label="${t('upload.removeFile')}">×</button></div>
+    <div class="file-row"><span class="file-icon" aria-hidden="true">${fileIcon(file.name)}</span><div class="file-info"><p class="file-name">${escapeHtml(file.name)}</p><span class="file-size">${bytes(file.size)}</span><button class="change-file" type="button" id="replace">${t('upload.changeFile')}</button><input id="replace-picker" type="file" class="visually-hidden" aria-label="${t('upload.replaceFile')}"></div><button class="icon-button" type="button" id="remove" aria-label="${t('upload.removeFile')}">×</button></div>
     <div class="form-grid upload-settings">
       <label class="field">${t('upload.keepFor')}<select name="expiration"><option value="hour">${t('upload.oneHour')}</option><option value="day">${t('upload.oneDay')}</option><option value="week">${t('upload.oneWeek')}</option><option value="month" selected>${t('upload.oneMonth')}</option></select></label>
       <label class="field">${t('upload.password')}<input name="password" type="password" autocomplete="new-password" maxlength="256" placeholder="${t('upload.optional')}"><small>${t('upload.passwordNote')}</small></label>
       <label class="toggle-row"><input name="oneTime" type="checkbox"><span>${t('upload.oneTime')}<small>${t('upload.oneTimeNote')}</small></span></label>
-    </div><div class="upload-submit"><span class="muted" id="upload-note">${t('upload.notUploaded')}</span><button class="button" type="submit">${t('upload.submit')} <span aria-hidden="true">↑</span></button></div>
+    </div><div class="upload-submit"><button class="button" type="submit">${t('upload.submit')} <span aria-hidden="true">↑</span></button></div>
     <div id="upload-progress"></div>
   </form><p id="status" class="status" role="status" aria-live="polite"></p>`;
   disposeThumbnail = localThumbnail(document.querySelector('.file-icon'), file);
@@ -157,11 +156,11 @@ function reset() {
 }
 
 function renderRestricted() {
-  main.innerHTML = `<section class="card login-card"><p class="eyebrow">${t('restricted.eyebrow')}</p><h1>${t('restricted.title')}</h1><p class="muted">${t('restricted.body')}</p></section>`;
+  main.innerHTML = `<section class="card login-card"><h1>${t('restricted.title')}</h1><p class="muted">${t('restricted.body')}</p></section>`;
 }
 
 function renderUnlock() {
-  main.innerHTML = `<section class="card login-card"><p class="eyebrow">${t('unlock.eyebrow')}</p><h1>${t('unlock.title')}</h1><form id="upload-unlock" class="form-grid"><label class="field">${t('unlock.password')}<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label><button class="button" type="submit">${t('unlock.submit')}</button></form></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
+  main.innerHTML = `<section class="card login-card"><h1>${t('unlock.title')}</h1><form id="upload-unlock" class="form-grid"><label class="field">${t('unlock.password')}<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label><button class="button" type="submit">${t('unlock.submit')}</button></form></section><p id="status" class="status" role="status" aria-live="polite"></p>`;
   document.querySelector('#upload-unlock').onsubmit = async (event) => {
     event.preventDefault();
     const form = event.currentTarget,
