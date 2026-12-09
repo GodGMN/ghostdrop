@@ -37,6 +37,20 @@ export async function initMonitoring(env = process.env) {
   Sentry = sdk;
 }
 
+const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN']);
+
+// Storage hiccups that the next attempt usually gets past: 5xx (Cloudflare's 524
+// included, whose HTML body the SDK cannot parse as XML), timeouts, dropped connections.
+export function isTransientStorageError(err) {
+  const status = err?.$metadata?.httpStatusCode ?? err?.$response?.statusCode;
+  return (
+    status >= 500 ||
+    err?.$fault === 'server' ||
+    ['TimeoutError', 'RequestTimeout', 'RequestTimeoutException'].includes(err?.name) ||
+    NETWORK_CODES.has(err?.code)
+  );
+}
+
 export function reportError(err, context) {
   Sentry?.captureException(err, context && { tags: { context } });
 }

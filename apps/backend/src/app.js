@@ -10,7 +10,9 @@ import { registerChunkRoutes, CHUNK_BYTES } from './chunks.js';
 import { recoverSessions } from './upload-sessions.js';
 import { createStorage } from './storage.js';
 import { createUploadAccess } from './upload-access.js';
-import { reportError } from './monitoring.js';
+import { isTransientStorageError, reportError } from './monitoring.js';
+
+const CLEANUP_FAILURES_BEFORE_REPORT = 10;
 
 export function createApp(config) {
   const store = openStore(config.dataDir);
@@ -79,12 +81,24 @@ export function createApp(config) {
       : (cleaning ||= cleanup(store).finally(() => {
           cleaning = undefined;
         }));
+  // Cleanup runs every tick, so one storage blip is retried a minute later.
+  // Report it only when it keeps failing.
+  let cleanupFailures = 0;
   const cleanupTimer = setInterval(
     () =>
-      runCleanup().catch((err) => {
-        console.error('Cleanup failed:', err.message);
-        reportError(err, 'cleanup');
-      }),
+      runCleanup()
+        .then(() => {
+          cleanupFailures = 0;
+        })
+        .catch((err) => {
+          if (!isTransientStorageError(err)) {
+            console.error('Cleanup failed:', err.message);
+            return reportError(err, 'cleanup');
+          }
+          cleanupFailures += 1;
+          console.warn(`Cleanup failed (storage, attempt ${cleanupFailures}):`, err.message);
+          if (cleanupFailures === CLEANUP_FAILURES_BEFORE_REPORT) reportError(err, 'cleanup');
+        }),
     config.cleanupIntervalMs,
   );
   cleanupTimer.unref();
