@@ -173,6 +173,20 @@ async function appendChunk(store, id, offset, body, signal) {
     await handle.close();
   }
 }
+async function hashFile(path, signal) {
+  const hash = createHash('sha256');
+  await pipeline(
+    createReadStream(path),
+    new Writable({
+      write(chunk, encoding, callback) {
+        hash.update(chunk);
+        callback();
+      },
+    }),
+    { signal },
+  );
+  return hash.digest('hex');
+}
 async function finalize(store, id, secret, signal) {
   const session = uploadSession(store, id),
     partial = join(store.partialDir, id);
@@ -182,21 +196,16 @@ async function finalize(store, id, secret, signal) {
     )
     .run(Date.now(), id);
   try {
-    const hash = createHash('sha256');
-    await pipeline(
-      createReadStream(partial),
-      new Writable({
-        write(chunk, encoding, callback) {
-          hash.update(chunk);
-          callback();
-        },
-      }),
-      { signal },
-    );
     const mime = await detectType(partial, session.name);
     signal.throwIfAborted();
-    await store.storage.save(partial, session, signal);
+    let sha256;
+    if (session.storage_backend !== 's3') {
+      sha256 = await hashFile(partial, signal);
+      signal.throwIfAborted();
+    }
+    const saved = await store.storage.save(partial, session, signal);
     signal.throwIfAborted();
+    if (!sha256) sha256 = saved?.sha256 ?? (await hashFile(partial, signal));
     const now = Date.now();
     const file = {
       id,
@@ -218,7 +227,7 @@ async function finalize(store, id, secret, signal) {
           file.name,
           mime,
           file.size,
-          hash.digest('hex'),
+          sha256,
           now,
           file.expiresAt,
           session.password_hash,

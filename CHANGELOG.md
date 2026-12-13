@@ -4,6 +4,10 @@ All notable changes to Ghostdrop are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- S3 upload finalization now uploads up to 4 multipart parts in parallel and computes SHA-256 in the same read pass instead of reading the staged file twice.
+
 ## [0.1.0] - 2026-10-29
 
 First public release.

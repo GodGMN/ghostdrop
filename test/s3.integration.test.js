@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -83,6 +83,7 @@ test(
     const record = store.db.prepare('SELECT * FROM files WHERE id = ?').get(file.id);
     assert.equal(record.storage_backend, 's3');
     assert.equal(record.storage_bucket, bucket);
+    assert.equal(record.sha256, createHash('sha256').update(content).digest('hex'));
     assert.equal(
       (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key(file.id) })))
         .ContentLength,
@@ -315,6 +316,10 @@ test('S3 zero-byte objects finalize and missing objects report unavailable', opt
   assert.equal(
     (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key(file.id) }))).ContentLength,
     0,
+  );
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    createHash('sha256').update(Buffer.alloc(0)).digest('hex'),
   );
   const response = await fetch(`${base}/api/files/${file.id}/download`);
   assert.equal(response.status, 200);
