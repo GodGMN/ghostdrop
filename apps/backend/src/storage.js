@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { open, rename, rm, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
   S3Client,
@@ -16,9 +18,22 @@ import {
 import { Upload } from '@aws-sdk/lib-storage';
 import { token, httpError } from './security.js';
 
+export const S3_UPLOAD_QUEUE_SIZE = 4;
+
 const missing = (error) =>
   ['NoSuchKey', 'NotFound'].includes(error.name) || error.$metadata?.httpStatusCode === 404;
 const storedRemotely = (record) => record.storage_backend === 's3';
+
+function createHashedStream(source, hash, onBytes) {
+  async function* hashed() {
+    for await (const chunk of source) {
+      hash.update(chunk);
+      onBytes(chunk.length);
+      yield chunk;
+    }
+  }
+  return Readable.from(hashed(), { objectMode: false });
+}
 
 export function createStorage(store, config) {
   const s3 = config.s3;
@@ -130,11 +145,20 @@ export function createStorage(store, config) {
         await rm(join(store.downloadsDir, name), { force: true });
     },
     async save(path, record, signal) {
-      if (!storedRemotely(record)) return rename(path, join(store.filesDir, record.id));
+      if (!storedRemotely(record)) {
+        await rename(path, join(store.filesDir, record.id));
+        return {};
+      }
       const params = remote(record);
       await unversioned();
+      signal?.throwIfAborted();
       const size = (await stat(path)).size;
-      const body = createReadStream(path);
+      const hash = createHash('sha256');
+      let hashedBytes = 0;
+      const source = createReadStream(path);
+      const body = createHashedStream(source, hash, (bytes) => {
+        hashedBytes += bytes;
+      });
       const controller = new AbortController();
       const upload = new Upload({
         client,
@@ -144,7 +168,7 @@ export function createStorage(store, config) {
           ContentLength: size,
           ContentType: 'application/octet-stream',
         },
-        queueSize: 1,
+        queueSize: S3_UPLOAD_QUEUE_SIZE,
         partSize: Math.max(5 * 1024 * 1024, Math.ceil(size / 10_000)),
         leavePartsOnError: false,
         abortController: controller,
@@ -152,14 +176,20 @@ export function createStorage(store, config) {
       const abort = () => {
         controller.abort();
         body.destroy();
+        source.destroy();
       };
       signal?.addEventListener('abort', abort, { once: true });
       try {
         signal?.throwIfAborted();
         await upload.done();
+        signal?.throwIfAborted();
+        if (hashedBytes !== size)
+          throw new Error(`Upload hashed ${hashedBytes} bytes, expected ${size}`);
+        return { sha256: hash.digest('hex') };
       } finally {
         signal?.removeEventListener('abort', abort);
         body.destroy();
+        source.destroy();
       }
     },
     async open(record, signal) {
