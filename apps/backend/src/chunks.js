@@ -21,9 +21,11 @@ import {
   recoverSession,
   SESSION_IDLE_MS,
 } from './upload-sessions.js';
-import { reportError } from './monitoring.js';
+import { S3_UPLOAD_QUEUE_SIZE, s3PartSize, isMissingUpload } from './storage.js';
+import { DEFAULT_CHUNK_BYTES } from './config.js';
+import { isTransientStorageError, reportError } from './monitoring.js';
 
-export const CHUNK_BYTES = 512 * 1024;
+export const CHUNK_BYTES = DEFAULT_CHUNK_BYTES;
 const validToken = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{32}$/.test(value);
 const deletionToken = (secret, id) =>
   createHmac('sha256', secret).update(`ghostdrop-delete:${id}`).digest('base64url');
@@ -36,12 +38,12 @@ function authorizedSession(req, store) {
     throw httpError(410, 'This upload session has expired. Start again.', 'upload_session_expired');
   return session;
 }
-function summary(session, secret) {
+function summary(session, secret, chunkBytes = CHUNK_BYTES) {
   return {
     id: session.id,
     size: session.size,
     offset: session.offset,
-    chunkSize: CHUNK_BYTES,
+    chunkSize: chunkBytes,
     state: session.state,
     error: session.error,
     ...(session.state === 'complete'
@@ -75,10 +77,10 @@ function operation(store, id, work) {
   })();
   return entry.promise;
 }
-function readChunk(req, signal) {
+function readChunk(req, signal, chunkBytes = CHUNK_BYTES) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/octet-stream')
     throw httpError(415, 'Send raw file bytes.', 'send_raw_bytes');
-  if (Number(req.headers['content-length']) > CHUNK_BYTES)
+  if (Number(req.headers['content-length']) > chunkBytes)
     throw httpError(413, 'The upload chunk is too large.', 'chunk_too_large');
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -107,7 +109,7 @@ function readChunk(req, signal) {
     }
     function data(chunk) {
       size += chunk.length;
-      if (size > CHUNK_BYTES)
+      if (size > chunkBytes)
         fail(httpError(413, 'The upload chunk is too large.', 'chunk_too_large'));
       else chunks.push(chunk);
     }
@@ -124,6 +126,147 @@ function readChunk(req, signal) {
     if (signal.aborted) cancel();
   });
 }
+function updateUploadHash(store, id, offset, body) {
+  let entry = store.uploadHashes?.get(id);
+  if (!entry && offset === 0) {
+    entry = { hash: createHash('sha256'), offset: 0 };
+    store.uploadHashes?.set(id, entry);
+  }
+  if (entry && entry.offset === offset) {
+    entry.hash.update(body);
+    entry.offset = offset + body.length;
+  } else if (entry) {
+    store.uploadHashes.delete(id);
+  }
+}
+function takeUploadHash(store, id, expectedSize) {
+  const entry = store.uploadHashes?.get(id);
+  if (!entry) return null;
+  store.uploadHashes.delete(id);
+  return entry.offset === expectedSize ? entry.hash.digest('hex') : null;
+}
+function uploadedParts(store, id) {
+  return store.db
+    .prepare(
+      'SELECT part_number, etag, start_offset, end_offset FROM upload_parts WHERE session_id = ? ORDER BY part_number ASC',
+    )
+    .all(id);
+}
+function clearMultipartState(store, id) {
+  store.db.prepare('DELETE FROM upload_parts WHERE session_id = ?').run(id);
+  store.db.prepare('UPDATE upload_sessions SET s3_upload_id = NULL WHERE id = ?').run(id);
+}
+async function readRange(path, start, length) {
+  const handle = await open(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const result = await handle.read(buffer, read, length - read, start + read);
+      if (!result.bytesRead) throw new Error('Unexpected end of partial file');
+      read += result.bytesRead;
+    }
+    return buffer;
+  } finally {
+    await handle.close();
+  }
+}
+// Flush committed bytes from the local partial file into S3 multipart parts.
+// Files <= 5 MiB stay single-part PutObject on finalize; larger files initiate
+// multipart lazily once the first full part is ready.
+async function flushS3Parts(store, id, { includeTail = false, signal }) {
+  let session = uploadSession(store, id);
+  if (!session || session.storage_backend !== 's3') return false;
+  const partSize = s3PartSize(session.size);
+  if (session.size <= partSize) return false;
+  let uploadId = session.s3_upload_id;
+  if (includeTail && !uploadId) return false;
+  const parts = uploadedParts(store, id);
+  let flushedOffset = parts.length ? parts[parts.length - 1].end_offset : 0;
+  let nextPartNumber = parts.length + 1;
+  const pending = [];
+  while (session.offset - flushedOffset >= partSize) {
+    pending.push({
+      partNumber: nextPartNumber++,
+      start: flushedOffset,
+      end: flushedOffset + partSize,
+    });
+    flushedOffset += partSize;
+  }
+  if (includeTail && session.offset > flushedOffset) {
+    pending.push({
+      partNumber: nextPartNumber++,
+      start: flushedOffset,
+      end: session.offset,
+    });
+    flushedOffset = session.offset;
+  }
+  if (!pending.length) return includeTail ? !!uploadId && parts.length > 0 : false;
+  if (!uploadId) {
+    uploadId = await store.storage.createMultipart(session, signal);
+    if (signal.aborted) {
+      await store.storage.abortMultipart(session, uploadId).catch(() => {});
+      signal.throwIfAborted();
+    }
+    store.db
+      .prepare('UPDATE upload_sessions SET s3_upload_id = ?, updated_at = ? WHERE id = ?')
+      .run(uploadId, Date.now(), id);
+    session = uploadSession(store, id);
+  }
+  const partial = join(store.partialDir, id);
+  const completed = new Map();
+  const queue = [...pending];
+  const workers = Array.from({ length: Math.min(S3_UPLOAD_QUEUE_SIZE, queue.length) }, async () => {
+    while (queue.length) {
+      signal.throwIfAborted();
+      const part = queue.shift();
+      const body = await readRange(partial, part.start, part.end - part.start);
+      signal.throwIfAborted();
+      const { etag } = await store.storage.uploadPart(
+        session,
+        uploadId,
+        part.partNumber,
+        body,
+        signal,
+      );
+      completed.set(part.partNumber, { ...part, etag });
+    }
+  });
+  const results = await Promise.allSettled(workers);
+  if (!signal.aborted && completed.size) {
+    const insertPart = store.db.prepare(
+      'INSERT OR REPLACE INTO upload_parts(session_id, part_number, etag, start_offset, end_offset) VALUES(?,?,?,?,?)',
+    );
+    // Persist only a contiguous prefix so upload_parts never develops gaps.
+    for (const part of pending) {
+      const done = completed.get(part.partNumber);
+      if (!done) break;
+      insertPart.run(id, done.partNumber, done.etag, done.start, done.end);
+    }
+  }
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  return true;
+}
+async function flushDuringChunk(store, id, signal) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await flushS3Parts(store, id, { includeTail: false, signal });
+      return;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (attempt === 0 && isMissingUpload(err)) {
+        clearMultipartState(store, id);
+        continue;
+      }
+      if (!isTransientStorageError(err)) {
+        console.error('S3 part upload failed:', err.message);
+        reportError(err, 'upload_part');
+      }
+      throw httpError(503, 'File storage is unavailable. Please try again.', 'storage_unavailable');
+    }
+  }
+}
 async function appendChunk(store, id, offset, body, signal) {
   const session = uploadSession(store, id);
   if (session.state !== 'uploading' || signal.aborted)
@@ -133,6 +276,7 @@ async function appendChunk(store, id, offset, body, signal) {
   if (offset + body.length > session.size)
     throw httpError(413, 'The chunk exceeds the declared file size.', 'chunk_exceeds_size');
   const handle = await open(join(store.partialDir, id), 'r+');
+  let retried = false;
   try {
     if (offset < session.offset) {
       if (offset + body.length > session.offset)
@@ -150,28 +294,31 @@ async function appendChunk(store, id, offset, body, signal) {
           'The retried chunk does not match the stored bytes.',
           'chunk_mismatch',
         );
-      return session;
-    }
-    await handle.truncate(session.offset);
-    let written = 0;
-    while (written < body.length) {
+      retried = true;
+    } else {
+      await handle.truncate(session.offset);
+      let written = 0;
+      while (written < body.length) {
+        signal.throwIfAborted();
+        const result = await handle.write(body, written, body.length - written, offset + written);
+        if (!result.bytesWritten) throw new Error('No bytes written');
+        written += result.bytesWritten;
+      }
+      await handle.sync();
       signal.throwIfAborted();
-      const result = await handle.write(body, written, body.length - written, offset + written);
-      if (!result.bytesWritten) throw new Error('No bytes written');
-      written += result.bytesWritten;
+      store.db
+        .prepare('UPDATE upload_sessions SET offset = ?, updated_at = ?, error = NULL WHERE id = ?')
+        .run(offset + body.length, Date.now(), id);
+      updateUploadHash(store, id, offset, body);
     }
-    await handle.sync();
-    signal.throwIfAborted();
-    store.db
-      .prepare('UPDATE upload_sessions SET offset = ?, updated_at = ?, error = NULL WHERE id = ?')
-      .run(offset + body.length, Date.now(), id);
-    return uploadSession(store, id);
   } catch (err) {
-    await handle.truncate(session.offset).catch(() => {});
+    if (!retried) await handle.truncate(session.offset).catch(() => {});
     throw err;
   } finally {
     await handle.close();
   }
+  await flushDuringChunk(store, id, signal);
+  return uploadSession(store, id);
 }
 async function hashFile(path, signal) {
   const hash = createHash('sha256');
@@ -188,8 +335,8 @@ async function hashFile(path, signal) {
   return hash.digest('hex');
 }
 async function finalize(store, id, secret, signal) {
-  const session = uploadSession(store, id),
-    partial = join(store.partialDir, id);
+  let session = uploadSession(store, id);
+  const partial = join(store.partialDir, id);
   store.db
     .prepare(
       "UPDATE upload_sessions SET state = 'finalizing', error = NULL, updated_at = ? WHERE id = ?",
@@ -198,14 +345,45 @@ async function finalize(store, id, secret, signal) {
   try {
     const mime = await detectType(partial, session.name);
     signal.throwIfAborted();
+    const trackedHash = takeUploadHash(store, id, session.size);
     let sha256;
     if (session.storage_backend !== 's3') {
-      sha256 = await hashFile(partial, signal);
+      sha256 = trackedHash ?? (await hashFile(partial, signal));
       signal.throwIfAborted();
+      await store.storage.save(partial, session, signal);
+    } else if (session.s3_upload_id) {
+      let streamed = false;
+      try {
+        streamed = await flushS3Parts(store, id, { includeTail: true, signal });
+        if (streamed) {
+          session = uploadSession(store, id);
+          const parts = uploadedParts(store, id);
+          await store.storage.completeMultipart(session, session.s3_upload_id, parts, signal);
+        }
+      } catch (err) {
+        if (!signal.aborted && isMissingUpload(err)) {
+          clearMultipartState(store, id);
+          streamed = false;
+        } else {
+          throw err;
+        }
+      }
+      signal.throwIfAborted();
+      if (streamed) {
+        sha256 = trackedHash ?? (await hashFile(partial, signal));
+        signal.throwIfAborted();
+      } else {
+        session = uploadSession(store, id);
+        const saved = await store.storage.save(partial, session, signal);
+        signal.throwIfAborted();
+        sha256 = saved?.sha256 ?? trackedHash ?? (await hashFile(partial, signal));
+      }
+    } else {
+      const saved = await store.storage.save(partial, session, signal);
+      signal.throwIfAborted();
+      sha256 = saved?.sha256 ?? trackedHash ?? (await hashFile(partial, signal));
     }
-    const saved = await store.storage.save(partial, session, signal);
     signal.throwIfAborted();
-    if (!sha256) sha256 = saved?.sha256 ?? (await hashFile(partial, signal));
     const now = Date.now();
     const file = {
       id,
@@ -239,9 +417,10 @@ async function finalize(store, id, secret, signal) {
         );
       store.db
         .prepare(
-          "UPDATE upload_sessions SET state = 'complete', receipt_json = ?, updated_at = ? WHERE id = ?",
+          "UPDATE upload_sessions SET state = 'complete', receipt_json = ?, s3_upload_id = NULL, updated_at = ? WHERE id = ?",
         )
         .run(JSON.stringify(file), now, id);
+      store.db.prepare('DELETE FROM upload_parts WHERE session_id = ?').run(id);
       recordUsage(store, 'upload', file.size, now);
       store.db.exec('COMMIT');
     } catch (err) {
@@ -273,6 +452,7 @@ function committedBytes(store) {
 const storageFull = () =>
   httpError(507, 'This server is out of upload space. Try again later.', 'storage_full');
 export function registerChunkRoutes(app, store, config) {
+  const chunkBytes = config.chunkBytes ?? CHUNK_BYTES;
   const limit = rateLimiter(60);
   app.post('/api/uploads/sessions', async (req, res) => {
     limit(req.ip);
@@ -332,7 +512,7 @@ export function registerChunkRoutes(app, store, config) {
           'The upload settings have changed. Start a new upload.',
           'upload_settings_changed',
         );
-      return res.json({ ...summary(existing, secret), token: secret });
+      return res.json({ ...summary(existing, secret, chunkBytes), token: secret });
     }
     if (store.db.prepare('SELECT id FROM files WHERE id = ?').get(id))
       throw httpError(409, 'This upload ID is already in use.', 'upload_id_in_use');
@@ -376,11 +556,13 @@ export function registerChunkRoutes(app, store, config) {
           destination.storage_key,
           destination.storage_bucket,
         );
-      res.status(201).json({ ...summary(uploadSession(store, id), secret), token: secret });
+      res
+        .status(201)
+        .json({ ...summary(uploadSession(store, id), secret, chunkBytes), token: secret });
     });
   });
   app.get('/api/uploads/sessions/:id', (req, res) =>
-    res.json(summary(authorizedSession(req, store), req.headers['x-upload-token'])),
+    res.json(summary(authorizedSession(req, store), req.headers['x-upload-token'], chunkBytes)),
   );
   app.put('/api/uploads/sessions/:id/chunks', async (req, res) => {
     const session = authorizedSession(req, store);
@@ -390,15 +572,15 @@ export function registerChunkRoutes(app, store, config) {
     if (!Number.isSafeInteger(offset))
       throw httpError(400, 'Invalid chunk offset.', 'invalid_chunk_offset');
     await operation(store, session.id, async (signal) => {
-      const body = await readChunk(req, signal);
+      const body = await readChunk(req, signal, chunkBytes);
       const updated = await appendChunk(store, session.id, offset, body, signal);
-      res.json(summary(updated, req.headers['x-upload-token']));
+      res.json(summary(updated, req.headers['x-upload-token'], chunkBytes));
     });
   });
   app.post('/api/uploads/sessions/:id/complete', (req, res) => {
     const session = authorizedSession(req, store),
       secret = req.headers['x-upload-token'];
-    if (session.state === 'complete') return res.json(summary(session, secret));
+    if (session.state === 'complete') return res.json(summary(session, secret, chunkBytes));
     if (session.offset !== session.size)
       throw httpError(409, 'The upload is not complete yet.', 'upload_incomplete');
     if (!store.uploadOperations.has(session.id))

@@ -1,6 +1,10 @@
 import { resolve } from 'node:path';
 import { isIP } from 'node:net';
 
+export const DEFAULT_CHUNK_BYTES = 512 * 1024;
+export const MIN_CHUNK_BYTES = 64 * 1024;
+export const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+
 function integer(value, fallback, name, minimum = 1) {
   const result = value === undefined ? fallback : Number(value);
   if (!Number.isSafeInteger(result) || result < minimum) throw new Error(`Invalid ${name}`);
@@ -89,6 +93,13 @@ export function loadConfig(env = process.env) {
   ) {
     throw new Error('PUBLIC_ORIGIN must be an HTTP(S) origin');
   }
+  const chunkBytes = env.CHUNK_BYTES
+    ? integer(env.CHUNK_BYTES, DEFAULT_CHUNK_BYTES, 'CHUNK_BYTES', MIN_CHUNK_BYTES)
+    : DEFAULT_CHUNK_BYTES;
+  if (chunkBytes > MAX_CHUNK_BYTES)
+    throw new Error(
+      `Invalid CHUNK_BYTES (must be between ${MIN_CHUNK_BYTES} and ${MAX_CHUNK_BYTES})`,
+    );
   return {
     storageBackend,
     s3,
@@ -97,6 +108,7 @@ export function loadConfig(env = process.env) {
     dataDir: resolve(env.DATA_DIR || './data'),
     maxFileBytes: integer(env.MAX_FILE_BYTES, 100 * 1024 * 1024, 'MAX_FILE_BYTES'),
     maxTotalBytes: env.MAX_TOTAL_BYTES ? integer(env.MAX_TOTAL_BYTES, 0, 'MAX_TOTAL_BYTES') : 0,
+    chunkBytes,
     origin: origin.origin,
     metricsToken: env.METRICS_TOKEN || '',
     adminPasswordHash: env.ADMIN_PASSWORD_HASH || '',

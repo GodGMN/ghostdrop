@@ -47,8 +47,9 @@ export function createApp(config) {
       ? res.json({ status: 'ok' })
       : res.status(503).json({ status: 'storage_unavailable' }),
   );
+  const chunkBytes = config.chunkBytes ?? CHUNK_BYTES;
   app.get('/api/config', (req, res) =>
-    res.json({ maxFileBytes: config.maxFileBytes, chunkSize: CHUNK_BYTES }),
+    res.json({ maxFileBytes: config.maxFileBytes, chunkSize: chunkBytes }),
   );
   app.use('/api', (req, res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -167,6 +168,7 @@ export function createApp(config) {
         [...store.uploadOperations.values()].map((operation) => operation.promise),
       );
       await cleaning?.catch(() => {});
+      store.uploadHashes.clear();
       store.storage.close();
       store.db.close();
     },

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,173 +7,9 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './helpers.js';
 import { init, chunk, complete, headers, path } from './chunk-helpers.js';
+import { startMockS3 } from './mock-s3.js';
 import { loadConfig } from '../apps/backend/src/config.js';
 import { S3_UPLOAD_QUEUE_SIZE } from '../apps/backend/src/storage.js';
-
-function startMockS3(options = {}) {
-  const objects = new Map();
-  const uploads = new Map();
-  let uploadSeq = 0;
-  let inFlightParts = 0;
-  let maxConcurrentParts = 0;
-  let createMultipartCalls = 0;
-  let abortedUploads = 0;
-  let putObjectCalls = 0;
-
-  const readBody = (req) =>
-    new Promise((resolve, reject) => {
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => resolve(Buffer.concat(chunks)));
-      req.on('error', reject);
-    });
-
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const segments = url.pathname.split('/').filter(Boolean);
-    const bucket = segments[0];
-    const key = segments.slice(1).join('/');
-
-    (async () => {
-      if (req.method === 'HEAD' && !key) {
-        res.writeHead(200);
-        res.end();
-        return;
-      }
-      if (req.method === 'GET' && !key && url.searchParams.has('versioning')) {
-        res.writeHead(200, { 'Content-Type': 'application/xml' });
-        res.end('<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>');
-        return;
-      }
-      if (req.method === 'GET' && !key && url.searchParams.get('list-type') === '2') {
-        const prefix = url.searchParams.get('prefix') || '';
-        const items = [...objects.keys()]
-          .filter((k) => k.startsWith(prefix))
-          .map((k) => `<Contents><Key>${k}</Key></Contents>`)
-          .join('');
-        res.writeHead(200, { 'Content-Type': 'application/xml' });
-        res.end(
-          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${bucket}</Name><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`,
-        );
-        return;
-      }
-      if (req.method === 'GET' && !key && url.searchParams.has('uploads')) {
-        res.writeHead(200, { 'Content-Type': 'application/xml' });
-        res.end(
-          `<ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${bucket}</Bucket><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>`,
-        );
-        return;
-      }
-      if (req.method === 'GET' && key) {
-        const body = objects.get(key);
-        if (body === undefined) {
-          res.writeHead(404, { 'Content-Type': 'application/xml' });
-          res.end('<Error><Code>NoSuchKey</Code></Error>');
-          return;
-        }
-        res.writeHead(200, { 'Content-Length': String(body.length) });
-        res.end(body);
-        return;
-      }
-      if (req.method === 'POST' && key && url.searchParams.has('uploads')) {
-        await readBody(req);
-        createMultipartCalls++;
-        const uploadId = `mpu-${++uploadSeq}`;
-        uploads.set(uploadId, { key, parts: new Map() });
-        res.writeHead(200, { 'Content-Type': 'application/xml' });
-        res.end(
-          `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${bucket}</Bucket><Key>${key}</Key><UploadId>${uploadId}</UploadId></InitiateMultipartUploadResult>`,
-        );
-        return;
-      }
-      if (req.method === 'PUT' && key && url.searchParams.has('partNumber')) {
-        const partNumber = Number(url.searchParams.get('partNumber'));
-        const uploadId = url.searchParams.get('uploadId');
-        inFlightParts++;
-        if (inFlightParts > maxConcurrentParts) maxConcurrentParts = inFlightParts;
-        try {
-          const body = await readBody(req);
-          if (options.onPart) await options.onPart({ partNumber, uploadId, size: body.length });
-          const state = uploads.get(uploadId);
-          if (!state) {
-            res.writeHead(404, { 'Content-Type': 'application/xml' });
-            res.end('<Error><Code>NoSuchUpload</Code></Error>');
-            return;
-          }
-          state.parts.set(partNumber, body);
-          res.writeHead(200, { ETag: `"part-${partNumber}"` });
-          res.end();
-        } catch (err) {
-          res.writeHead(500, { 'Content-Type': 'application/xml' });
-          res.end(`<Error><Code>InternalError</Code><Message>${err.message}</Message></Error>`);
-        } finally {
-          inFlightParts--;
-        }
-        return;
-      }
-      if (req.method === 'POST' && key && url.searchParams.has('uploadId')) {
-        await readBody(req);
-        const uploadId = url.searchParams.get('uploadId');
-        const state = uploads.get(uploadId);
-        if (!state) {
-          res.writeHead(404, { 'Content-Type': 'application/xml' });
-          res.end('<Error><Code>NoSuchUpload</Code></Error>');
-          return;
-        }
-        const ordered = [...state.parts.entries()]
-          .sort((a, b) => a[0] - b[0])
-          .map(([, buf]) => buf);
-        objects.set(key, Buffer.concat(ordered));
-        uploads.delete(uploadId);
-        res.writeHead(200, { 'Content-Type': 'application/xml' });
-        res.end(
-          `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${bucket}</Bucket><Key>${key}</Key><ETag>"complete"</ETag></CompleteMultipartUploadResult>`,
-        );
-        return;
-      }
-      if (req.method === 'DELETE' && key && url.searchParams.has('uploadId')) {
-        await readBody(req);
-        abortedUploads++;
-        uploads.delete(url.searchParams.get('uploadId'));
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      if (req.method === 'PUT' && key) {
-        const body = await readBody(req);
-        if (key.startsWith('ghostdrop/files/')) putObjectCalls++;
-        objects.set(key, body);
-        res.writeHead(200, { ETag: '"single"' });
-        res.end();
-        return;
-      }
-      if (req.method === 'DELETE' && key) {
-        await readBody(req);
-        objects.delete(key);
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    })().catch((err) => {
-      if (!res.headersSent) res.writeHead(500);
-      res.end(err.message);
-    });
-  });
-
-  return {
-    server,
-    objects,
-    uploads,
-    stats: () => ({
-      maxConcurrentParts,
-      createMultipartCalls,
-      abortedUploads,
-      putObjectCalls,
-    }),
-  };
-}
 
 async function mockS3Fixture(t, mockOptions = {}, appOverrides = {}) {
   const mock = startMockS3(mockOptions);
@@ -417,5 +252,286 @@ test('cancelling an active parallel S3 multipart upload aborts and cleans up sta
   assert.equal(
     store.db.prepare('SELECT id FROM upload_sessions WHERE id = ?').get(session.id),
     undefined,
+  );
+});
+
+test('S3 streams multipart parts during chunk arrival and only flushes tail on finalize', async (t) => {
+  const { base, store, mock, key } = await mockS3Fixture(t);
+  const content = makePatternBuffer(11 * 1024 * 1024 + 123);
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  const session = await init(base, { name: 'streamed.bin', size: content.length });
+
+  const chunkSize = session.chunkSize;
+  assert.equal(chunkSize, 512 * 1024);
+  for (let offset = 0; offset < content.length; offset += chunkSize) {
+    const end = Math.min(content.length, offset + chunkSize);
+    const res = await chunk(base, session, offset, content.subarray(offset, end));
+    assert.equal(res.status, 200);
+    // Multipart must stay lazy until the first 5 MiB part is staged.
+    if (end < 5 * 1024 * 1024) {
+      assert.equal(mock.stats().createMultipartCalls, 0);
+      assert.equal(mock.stats().uploadPartCalls, 0);
+    }
+  }
+
+  // Both 5 MiB parts must already be in S3 and recorded in SQLite before /complete.
+  assert.equal(mock.stats().createMultipartCalls, 1);
+  assert.equal(mock.stats().uploadPartCalls, 2);
+  assert.equal(mock.stats().completeMultipartCalls, 0);
+  const rowBefore = store.db
+    .prepare('SELECT s3_upload_id FROM upload_sessions WHERE id = ?')
+    .get(session.id);
+  assert.ok(rowBefore.s3_upload_id);
+  const partsBefore = store.db
+    .prepare(
+      'SELECT part_number, start_offset, end_offset FROM upload_parts WHERE session_id = ? ORDER BY part_number',
+    )
+    .all(session.id)
+    .map((row) => ({ ...row }));
+  assert.deepEqual(partsBefore, [
+    { part_number: 1, start_offset: 0, end_offset: 5 * 1024 * 1024 },
+    { part_number: 2, start_offset: 5 * 1024 * 1024, end_offset: 10 * 1024 * 1024 },
+  ]);
+
+  const file = await complete(base, session);
+  await store.uploadOperations.get(session.id)?.promise;
+
+  // Finalize only uploads the remaining tail part (part 3) and completes the multipart upload.
+  assert.equal(mock.stats().uploadPartCalls, 3);
+  assert.equal(mock.stats().completeMultipartCalls, 1);
+  assert.equal(mock.stats().putObjectCalls, 0);
+  assert.equal(mock.uploads.size, 0);
+  assert.equal(Buffer.compare(mock.objects.get(key(file.id)), content), 0);
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    expectedHash,
+  );
+  assert.equal(
+    store.db.prepare('SELECT count(*) AS n FROM upload_parts WHERE session_id = ?').get(session.id)
+      .n,
+    0,
+  );
+  assert.equal(
+    store.db.prepare('SELECT s3_upload_id FROM upload_sessions WHERE id = ?').get(session.id)
+      .s3_upload_id,
+    null,
+  );
+  assert.equal(existsSync(join(store.partialDir, file.id)), false);
+});
+
+test('S3 streaming handles exact 10 MiB multiple without an extra tail part on finalize', async (t) => {
+  const { base, store, mock, key } = await mockS3Fixture(t);
+  const content = makePatternBuffer(10 * 1024 * 1024);
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  const session = await init(base, { name: 'exact-10m.bin', size: content.length });
+
+  for (let offset = 0; offset < content.length; offset += session.chunkSize) {
+    assert.equal(
+      (await chunk(base, session, offset, content.subarray(offset, offset + session.chunkSize)))
+        .status,
+      200,
+    );
+  }
+  assert.equal(mock.stats().uploadPartCalls, 2);
+
+  const file = await complete(base, session);
+  await store.uploadOperations.get(session.id)?.promise;
+
+  assert.equal(mock.stats().uploadPartCalls, 2);
+  assert.equal(mock.stats().completeMultipartCalls, 1);
+  assert.equal(Buffer.compare(mock.objects.get(key(file.id)), content), 0);
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    expectedHash,
+  );
+});
+
+test('chunk retries across flushed S3 part boundaries verify bytes without re-uploading parts', async (t) => {
+  const { base, store, mock, key } = await mockS3Fixture(t);
+  const content = makePatternBuffer(6 * 1024 * 1024 + 17);
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  const session = await init(base, { name: 'retry-boundary.bin', size: content.length });
+  const step = session.chunkSize;
+
+  // Upload 5.5 MiB so part 1 [0, 5 MiB) is already flushed to S3.
+  const mid = 5 * 1024 * 1024 + step;
+  for (let offset = 0; offset < mid; offset += step) {
+    assert.equal(
+      (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+      200,
+    );
+  }
+  assert.equal(mock.stats().uploadPartCalls, 1);
+
+  // Retry chunk at offset 0 and chunk straddling up to the 5 MiB boundary with matching bytes.
+  assert.equal((await chunk(base, session, 0, content.subarray(0, step))).status, 200);
+  const boundaryChunkOffset = 5 * 1024 * 1024 - step;
+  assert.equal(
+    (
+      await chunk(
+        base,
+        session,
+        boundaryChunkOffset,
+        content.subarray(boundaryChunkOffset, boundaryChunkOffset + step),
+      )
+    ).status,
+    200,
+  );
+  // Retrying with mismatched bytes inside the already-flushed part must be rejected.
+  const corrupted = Buffer.from(content.subarray(0, step));
+  corrupted[0] ^= 0xff;
+  assert.equal((await chunk(base, session, 0, corrupted)).status, 409);
+  assert.equal(mock.stats().uploadPartCalls, 1);
+
+  // Finish remaining chunks and finalize.
+  for (let offset = mid; offset < content.length; offset += step) {
+    assert.equal(
+      (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+      200,
+    );
+  }
+  const file = await complete(base, session);
+  await store.uploadOperations.get(session.id)?.promise;
+
+  assert.equal(mock.stats().uploadPartCalls, 2);
+  assert.equal(Buffer.compare(mock.objects.get(key(file.id)), content), 0);
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    expectedHash,
+  );
+});
+
+test('cancelling or expiring a streaming S3 upload aborts its multipart upload immediately', async (t) => {
+  const { base, store, runCleanup, mock } = await mockS3Fixture(t);
+  const content = makePatternBuffer(6 * 1024 * 1024);
+
+  // 1. Explicit cancel via DELETE aborts immediately.
+  const cancelled = await init(base, { name: 'cancel-stream.bin', size: content.length });
+  for (let offset = 0; offset < 5 * 1024 * 1024; offset += cancelled.chunkSize) {
+    assert.equal(
+      (await chunk(base, cancelled, offset, content.subarray(offset, offset + cancelled.chunkSize)))
+        .status,
+      200,
+    );
+  }
+  assert.equal(mock.uploads.size, 1);
+  assert.equal(
+    (await fetch(path(base, cancelled), { method: 'DELETE', headers: headers(cancelled) })).status,
+    200,
+  );
+  assert.equal(mock.stats().abortedUploads, 1);
+  assert.equal(mock.uploads.size, 0);
+  assert.equal(
+    store.db
+      .prepare('SELECT count(*) AS n FROM upload_parts WHERE session_id = ?')
+      .get(cancelled.id).n,
+    0,
+  );
+  assert.equal(existsSync(join(store.partialDir, cancelled.id)), false);
+
+  // 2. Idle expiry via cleanupSessions aborts immediately without waiting for the 1h S3 sweep.
+  const expired = await init(base, { name: 'expire-stream.bin', size: content.length });
+  for (let offset = 0; offset < 5 * 1024 * 1024; offset += expired.chunkSize) {
+    assert.equal(
+      (await chunk(base, expired, offset, content.subarray(offset, offset + expired.chunkSize)))
+        .status,
+      200,
+    );
+  }
+  assert.equal(mock.uploads.size, 1);
+  store.db.prepare('UPDATE upload_sessions SET updated_at = 0 WHERE id = ?').run(expired.id);
+  const cleaned = await runCleanup();
+  assert.equal(cleaned.partials, 1);
+  assert.equal(mock.stats().abortedUploads, 2);
+  assert.equal(mock.uploads.size, 0);
+  assert.equal(existsSync(join(store.partialDir, expired.id)), false);
+
+  // 3. Active slow session (>1h since S3 initiation, recent chunk) is NOT aborted by cleanup.
+  const active = await init(base, { name: 'slow-active.bin', size: content.length });
+  for (let offset = 0; offset < 5 * 1024 * 1024; offset += active.chunkSize) {
+    assert.equal(
+      (await chunk(base, active, offset, content.subarray(offset, offset + active.chunkSize)))
+        .status,
+      200,
+    );
+  }
+  const activeUploadId = store.db
+    .prepare('SELECT s3_upload_id FROM upload_sessions WHERE id = ?')
+    .get(active.id).s3_upload_id;
+  mock.uploads.get(activeUploadId).initiated = new Date(Date.now() - 2 * 60 * 60_000);
+  await runCleanup();
+  assert.equal(mock.uploads.has(activeUploadId), true);
+  assert.equal(mock.stats().abortedUploads, 2);
+});
+
+test('configurable CHUNK_BYTES adjusts chunk limit and streams multi-megabyte chunks cleanly', async (t) => {
+  const customChunk = 4 * 1024 * 1024;
+  const { base, store, mock, key } = await mockS3Fixture(t, {}, { chunkBytes: customChunk });
+  const cfg = await (await fetch(`${base}/api/config`)).json();
+  assert.equal(cfg.chunkSize, customChunk);
+
+  const content = makePatternBuffer(6 * 1024 * 1024 + 55);
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  const session = await init(base, { name: 'big-chunks.bin', size: content.length });
+  assert.equal(session.chunkSize, customChunk);
+
+  // Reject chunks larger than configured CHUNK_BYTES.
+  assert.equal((await chunk(base, session, 0, Buffer.alloc(customChunk + 1))).status, 413);
+
+  // Upload in 2 chunks (4 MiB + 2 MiB + 55 bytes).
+  assert.equal((await chunk(base, session, 0, content.subarray(0, customChunk))).status, 200);
+  assert.equal(mock.stats().uploadPartCalls, 0);
+  assert.equal(
+    (await chunk(base, session, customChunk, content.subarray(customChunk))).status,
+    200,
+  );
+  assert.equal(mock.stats().uploadPartCalls, 1);
+
+  const file = await complete(base, session);
+  await store.uploadOperations.get(session.id)?.promise;
+
+  assert.equal(mock.stats().uploadPartCalls, 2);
+  assert.equal(mock.stats().completeMultipartCalls, 1);
+  assert.equal(Buffer.compare(mock.objects.get(key(file.id)), content), 0);
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    expectedHash,
+  );
+});
+
+test('S3 streaming recovers seamlessly if an in-progress multipart upload disappears on S3', async (t) => {
+  const { base, store, mock, key } = await mockS3Fixture(t);
+  const content = makePatternBuffer(11 * 1024 * 1024 + 9);
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  const session = await init(base, { name: 'expired-mpu.bin', size: content.length });
+  const step = session.chunkSize;
+
+  // Flush part 1 [0, 5 MiB).
+  for (let offset = 0; offset < 5 * 1024 * 1024; offset += step) {
+    assert.equal(
+      (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+      200,
+    );
+  }
+  assert.equal(mock.uploads.size, 1);
+
+  // Simulate S3 expiring the multipart upload externally.
+  mock.uploads.clear();
+
+  // Next chunks flush part 2, get NoSuchUpload, reset cleanly, and re-upload parts 1 and 2.
+  for (let offset = 5 * 1024 * 1024; offset < content.length; offset += step) {
+    assert.equal(
+      (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+      200,
+    );
+  }
+  const file = await complete(base, session);
+  await store.uploadOperations.get(session.id)?.promise;
+
+  assert.equal(mock.stats().createMultipartCalls, 2);
+  assert.equal(Buffer.compare(mock.objects.get(key(file.id)), content), 0);
+  assert.equal(
+    store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+    expectedHash,
   );
 });

@@ -13,15 +13,24 @@ import {
   DeleteObjectCommand,
   ListObjectsV2Command,
   ListMultipartUploadsCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
   AbortMultipartUploadCommand,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { token, httpError } from './security.js';
 
 export const S3_UPLOAD_QUEUE_SIZE = 4;
+export const S3_MIN_PART_BYTES = 5 * 1024 * 1024;
+export const s3PartSize = (size) => Math.max(S3_MIN_PART_BYTES, Math.ceil(size / 10_000));
 
 const missing = (error) =>
   ['NoSuchKey', 'NotFound'].includes(error.name) || error.$metadata?.httpStatusCode === 404;
+export const isMissingUpload = (error) =>
+  ['NoSuchUpload', 'NotFound'].includes(error?.name) ||
+  error?.Code === 'NoSuchUpload' ||
+  error?.$metadata?.httpStatusCode === 404;
 const storedRemotely = (record) => record.storage_backend === 's3';
 
 function createHashedStream(source, hash, onBytes) {
@@ -144,6 +153,66 @@ export function createStorage(store, config) {
       for (const name of await readdir(store.downloadsDir))
         await rm(join(store.downloadsDir, name), { force: true });
     },
+    async abortMultipart(record, uploadId) {
+      if (!storedRemotely(record) || !uploadId) return;
+      const params = remote(record);
+      try {
+        await client.send(new AbortMultipartUploadCommand({ ...params, UploadId: uploadId }));
+      } catch (error) {
+        if (!isMissingUpload(error)) throw error;
+      }
+    },
+    async createMultipart(record, signal) {
+      const params = remote(record);
+      await unversioned();
+      signal?.throwIfAborted();
+      const result = await client.send(
+        new CreateMultipartUploadCommand({
+          ...params,
+          ContentType: 'application/octet-stream',
+        }),
+        { abortSignal: signal },
+      );
+      if (!result.UploadId) throw new Error('S3 CreateMultipartUpload returned no UploadId');
+      if (signal?.aborted) {
+        await client
+          .send(new AbortMultipartUploadCommand({ ...params, UploadId: result.UploadId }))
+          .catch(() => {});
+        signal.throwIfAborted();
+      }
+      return result.UploadId;
+    },
+    async uploadPart(record, uploadId, partNumber, body, signal) {
+      const params = remote(record);
+      signal?.throwIfAborted();
+      const result = await client.send(
+        new UploadPartCommand({
+          ...params,
+          UploadId: uploadId,
+          PartNumber: partNumber,
+          Body: body,
+          ContentLength: body.length,
+        }),
+        { abortSignal: signal },
+      );
+      if (!result.ETag) throw new Error(`S3 UploadPart ${partNumber} returned no ETag`);
+      return { etag: result.ETag };
+    },
+    async completeMultipart(record, uploadId, parts, signal) {
+      const params = remote(record);
+      await unversioned();
+      signal?.throwIfAborted();
+      await client.send(
+        new CompleteMultipartUploadCommand({
+          ...params,
+          UploadId: uploadId,
+          MultipartUpload: {
+            Parts: parts.map((part) => ({ PartNumber: part.part_number, ETag: part.etag })),
+          },
+        }),
+        { abortSignal: signal },
+      );
+    },
     async save(path, record, signal) {
       if (!storedRemotely(record)) {
         await rename(path, join(store.filesDir, record.id));
@@ -169,7 +238,7 @@ export function createStorage(store, config) {
           ContentType: 'application/octet-stream',
         },
         queueSize: S3_UPLOAD_QUEUE_SIZE,
-        partSize: Math.max(5 * 1024 * 1024, Math.ceil(size / 10_000)),
+        partSize: s3PartSize(size),
         leavePartsOnError: false,
         abortController: controller,
       });
@@ -293,6 +362,14 @@ export function createStorage(store, config) {
             !/^[A-Za-z0-9_-]{32}$/.test(id) ||
             store.activeUploads.has(id) ||
             upload.Initiated > new Date(Date.now() - 60 * 60_000)
+          )
+            continue;
+          if (
+            store.db
+              .prepare(
+                'SELECT id FROM upload_sessions WHERE storage_backend = ? AND storage_key = ? AND s3_upload_id = ?',
+              )
+              .get('s3', upload.Key, upload.UploadId)
           )
             continue;
           await client.send(
