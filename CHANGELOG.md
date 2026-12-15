@@ -4,9 +4,14 @@ All notable changes to Ghostdrop are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Optional `CHUNK_BYTES` setting (64 KiB to 8 MiB, default 512 KiB) to tune upload chunk size when proxies allow larger request bodies.
+
 ### Changed
 
-- S3 upload finalization now uploads up to 4 multipart parts in parallel and computes SHA-256 in the same read pass instead of reading the staged file twice.
+- S3 uploads larger than 5 MiB now stream multipart parts during chunk arrival (persisting part ETags in SQLite), flush only the tail and call `CompleteMultipartUpload` on finalization, and abort active multipart uploads immediately on cancellation, expiry or recovery.
+- S3 upload finalization fallback now uploads up to 4 multipart parts in parallel and computes SHA-256 in the same read pass instead of reading the staged file twice.
 
 ## [0.1.0] - 2026-10-29
 

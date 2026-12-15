@@ -13,6 +13,7 @@ import {
   DeleteObjectCommand,
   PutBucketVersioningCommand,
   ListObjectVersionsCommand,
+  ListMultipartUploadsCommand,
 } from '@aws-sdk/client-s3';
 import { fixture, upload } from './helpers.js';
 import { init, chunk, complete, path, headers } from './chunk-helpers.js';
@@ -410,6 +411,71 @@ test(
       (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key(file.id) })))
         .ContentLength,
       20,
+    );
+  },
+);
+
+test(
+  'S3 streaming handles chunk retries across part boundaries and immediately aborts multipart uploads on cancel and expiry',
+  options,
+  async (t) => {
+    const { base, store, runCleanup, client, bucket } = await s3Fixture(t);
+    const content = Buffer.alloc(6 * 1024 * 1024 + 29);
+    for (let i = 0; i < content.length; i++) content[i] = (i * 17) & 0xff;
+
+    // Upload past the 5 MiB part boundary, retry an already-flushed chunk, then finish.
+    const session = await init(base, { name: 'retry-s3.bin', size: content.length });
+    const step = session.chunkSize;
+    for (let offset = 0; offset < 5 * 1024 * 1024 + step; offset += step)
+      assert.equal(
+        (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+        200,
+      );
+    assert.ok(
+      store.db.prepare('SELECT s3_upload_id FROM upload_sessions WHERE id = ?').get(session.id)
+        .s3_upload_id,
+    );
+    assert.equal((await chunk(base, session, 0, content.subarray(0, step))).status, 200);
+    for (let offset = 5 * 1024 * 1024 + step; offset < content.length; offset += step)
+      assert.equal(
+        (await chunk(base, session, offset, content.subarray(offset, offset + step))).status,
+        200,
+      );
+    const file = await complete(base, session);
+    assert.equal(
+      store.db.prepare('SELECT sha256 FROM files WHERE id = ?').get(file.id).sha256,
+      createHash('sha256').update(content).digest('hex'),
+    );
+
+    // Cancel after part 1 is uploaded and verify no active multipart upload remains on S3.
+    const cancelled = await init(base, { name: 'abort-cancel.bin', size: content.length });
+    for (let offset = 0; offset < 5 * 1024 * 1024; offset += step)
+      assert.equal(
+        (await chunk(base, cancelled, offset, content.subarray(offset, offset + step))).status,
+        200,
+      );
+    assert.equal(
+      (await fetch(path(base, cancelled), { method: 'DELETE', headers: headers(cancelled) }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await client.send(new ListMultipartUploadsCommand({ Bucket: bucket }))).Uploads?.length ?? 0,
+      0,
+    );
+
+    // Expire after part 1 is uploaded and verify cleanup aborts the multipart upload immediately.
+    const expired = await init(base, { name: 'abort-expire.bin', size: content.length });
+    for (let offset = 0; offset < 5 * 1024 * 1024; offset += step)
+      assert.equal(
+        (await chunk(base, expired, offset, content.subarray(offset, offset + step))).status,
+        200,
+      );
+    store.db.prepare('UPDATE upload_sessions SET updated_at = 0 WHERE id = ?').run(expired.id);
+    await runCleanup();
+    assert.equal(
+      (await client.send(new ListMultipartUploadsCommand({ Bucket: bucket }))).Uploads?.length ?? 0,
+      0,
     );
   },
 );

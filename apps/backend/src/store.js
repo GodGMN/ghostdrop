@@ -61,6 +61,14 @@ export function openStore(dataDir) {
       error TEXT
     ) STRICT;
     CREATE INDEX IF NOT EXISTS uploads_updated ON upload_sessions(updated_at);
+    CREATE TABLE IF NOT EXISTS upload_parts (
+      session_id TEXT NOT NULL REFERENCES upload_sessions(id) ON DELETE CASCADE,
+      part_number INTEGER NOT NULL,
+      etag TEXT NOT NULL,
+      start_offset INTEGER NOT NULL,
+      end_offset INTEGER NOT NULL,
+      PRIMARY KEY (session_id, part_number)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS storage_namespaces (
       scope TEXT PRIMARY KEY,
       owner TEXT NOT NULL
@@ -77,6 +85,7 @@ export function openStore(dataDir) {
       ['storage_backend', "TEXT NOT NULL DEFAULT 'local'"],
       ['storage_key', 'TEXT'],
       ['storage_bucket', 'TEXT'],
+      ...(table === 'upload_sessions' ? [['s3_upload_id', 'TEXT']] : []),
     ])
       if (!columns.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
   }
@@ -89,5 +98,6 @@ export function openStore(dataDir) {
     activeDownloads: new Set(),
     activeUploads: new Set(),
     uploadOperations: new Map(),
+    uploadHashes: new Map(),
   };
 }

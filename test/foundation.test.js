@@ -29,4 +29,10 @@ test('configuration rejects invalid sizes and public origins', () => {
   assert.throws(() => loadConfig({ MAX_FILE_BYTES: '-1' }));
   assert.throws(() => loadConfig({ PUBLIC_ORIGIN: 'https://example.com/path' }));
   assert.equal(loadConfig({}).maxFileBytes, 104857600);
+  assert.equal(loadConfig({}).chunkBytes, 524288);
+  assert.equal(loadConfig({ CHUNK_BYTES: String(4 * 1024 * 1024) }).chunkBytes, 4 * 1024 * 1024);
+  assert.throws(() => loadConfig({ CHUNK_BYTES: '1024' }), /CHUNK_BYTES/);
+  assert.throws(() => loadConfig({ CHUNK_BYTES: String(16 * 1024 * 1024) }), /CHUNK_BYTES/);
+  assert.throws(() => loadConfig({ CHUNK_BYTES: '0' }), /CHUNK_BYTES/);
+  assert.throws(() => loadConfig({ CHUNK_BYTES: 'abc' }), /CHUNK_BYTES/);
 });
